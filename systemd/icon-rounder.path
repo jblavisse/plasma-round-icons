@@ -1,0 +1,13 @@
+[Unit]
+Description=Watch for new apps and give them a round icon
+
+[Path]
+# Installing or updating an app adds or changes a .desktop file in one of these
+PathChanged=/usr/share/applications
+PathChanged=%h/.local/share/applications
+PathChanged=/var/lib/flatpak/exports/share/applications
+PathChanged=%h/.local/share/flatpak/exports/share/applications
+Unit=icon-rounder.service
+
+[Install]
+WantedBy=default.target

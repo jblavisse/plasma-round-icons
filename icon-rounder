@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""icon-rounder: give a round icon to every app your circular icon theme doesn't cover.
+
+Circular icon themes (Tela Circle, etc.) cover most apps, but anything they don't
+know keeps its own shape: square, rounded square, bare logo. icon-rounder finds
+those apps and generates a matching round icon for each of them:
+
+  - icon that is already round  -> resized to the theme's circle diameter
+  - square / rounded-square icon -> cropped to a circle (the app's background is kept)
+  - bare logo (transparent)      -> centred on a disc of its own darkened colour
+
+Icons are written to ~/.local/share/icons/<theme>/scalable*/apps/, which takes
+precedence over the system theme. Nothing outside your home directory is touched,
+and icons shipped by the theme or added by hand are never overwritten.
+
+Usage:
+  icon-rounder                    generate the missing round icons
+  icon-rounder --preview DIR      write PNG previews to DIR, install nothing
+  icon-rounder --redo             also regenerate icons previously made by icon-rounder
+  icon-rounder --theme NAME       target a given icon theme (default: current theme)
+  icon-rounder --diameter N       circle diameter on a 512 px canvas (default: 433, Tela Circle)
+
+Undo: delete the files marked "icon-rounder":
+  grep -rl icon-rounder ~/.local/share/icons | xargs rm
+"""
+import base64
+import glob
+import os
+import subprocess
+import sys
+import tempfile
+
+HOME = os.path.expanduser("~")
+MARKER = "<!-- icon-rounder -->"
+CANVAS = 512
+APP_DIRS = [
+    "/usr/share/applications",
+    f"{HOME}/.local/share/applications",
+    "/var/lib/flatpak/exports/share/applications",
+    f"{HOME}/.local/share/flatpak/exports/share/applications",
+]
+ICON_BASES = [
+    f"{HOME}/.local/share/icons",
+    f"{HOME}/.icons",
+    "/usr/share/icons",
+    "/var/lib/flatpak/exports/share/icons",
+    f"{HOME}/.local/share/flatpak/exports/share/icons",
+]
+SIZES = ["512x512", "scalable", "256x256", "192x192", "128x128", "96x96", "64x64", "48x48"]
+
+
+def run(*cmd):
+    return subprocess.run(cmd, capture_output=True, check=True).stdout
+
+
+def current_theme():
+    """Current icon theme: KDE Plasma first, then GNOME and other GTK desktops."""
+    for cmd in (["kreadconfig6", "--group", "Icons", "--key", "Theme"],
+                ["kreadconfig5", "--group", "Icons", "--key", "Theme"],
+                ["gsettings", "get", "org.gnome.desktop.interface", "icon-theme"]):
+        try:
+            name = run(*cmd).decode().strip().strip("'")
+            if name:
+                return name
+        except (OSError, subprocess.CalledProcessError):
+            continue
+    return "hicolor"
+
+
+def theme_chain(name):
+    """The theme and the themes it inherits from (hicolor excluded)."""
+    seen, todo = [], [name]
+    while todo:
+        theme = todo.pop(0)
+        if theme in seen or theme == "hicolor":
+            continue
+        seen.append(theme)
+        for base in ICON_BASES:
+            index = os.path.join(base, theme, "index.theme")
+            if os.path.exists(index):
+                for line in open(index, errors="ignore"):
+                    if line.startswith("Inherits="):
+                        todo += [t.strip() for t in line[9:].split(",")]
+                break
+    return seen
+
+
+def theme_icons(themes):
+    icons = {}
+    for theme in themes:
+        for base in ICON_BASES:
+            pattern = os.path.join(base, theme, "**", "apps", "*.*")
+            for path in glob.glob(pattern, recursive=True):
+                icons.setdefault(os.path.basename(path).rsplit(".", 1)[0], path)
+    return icons
+
+
+def visible_apps():
+    apps = {}
+    for directory in APP_DIRS:
+        for path in sorted(glob.glob(directory + "/*.desktop")):
+            name = icon = None
+            hidden = in_entry = False
+            for line in open(path, errors="ignore"):
+                line = line.strip()
+                if line.startswith("["):
+                    in_entry = line == "[Desktop Entry]"
+                    continue
+                if not in_entry:
+                    continue
+                if line.startswith("Icon="):
+                    icon = line[5:]
+                elif line.startswith("Name="):
+                    name = line[5:]
+                elif line in ("NoDisplay=true", "Hidden=true"):
+                    hidden = True
+            # a file in ~/.local overrides the system file with the same name
+            apps[os.path.basename(path)] = None if (hidden or not icon) else (name, icon, path)
+    return [app for app in apps.values() if app]
+
+
+def find_source(icon):
+    for base in ICON_BASES:
+        for size in SIZES:
+            for ext in ("png", "svg"):
+                path = os.path.join(base, "hicolor", size, "apps", f"{icon}.{ext}")
+                if os.path.exists(path):
+                    return path
+    for ext in ("png", "svg", "xpm"):
+        path = f"/usr/share/pixmaps/{icon}.{ext}"
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def to_png(src, dest):
+    if src.endswith(".svg"):
+        png = run("rsvg-convert", "-w", str(CANVAS), "-h", str(CANVAS), "--keep-aspect-ratio", src)
+        with open(dest, "wb") as f:
+            f.write(png)
+    else:
+        run("magick", src, "-background", "none", "-resize", f"{CANVAS}x{CANVAS}", f"PNG32:{dest}")
+
+
+def opaque_box(png, threshold):
+    w, h, x, y, fill = run("magick", png, "-alpha", "extract", "-threshold", f"{threshold}%",
+                           "-trim", "-format", "%w %h %X %Y %[fx:mean]", "info:").decode().split()
+    return int(w), int(h), int(x), int(y), float(fill)
+
+
+def circle_mask(png, dest, d):
+    r = d / 2 - 0.5
+    run("magick", png,
+        "(", "+clone", "-alpha", "extract",
+        "(", "-size", f"{d}x{d}", "xc:black", "-fill", "white", "-draw", f"circle {r},{r} {r},0.5", ")",
+        "-compose", "Multiply", "-composite", ")",
+        "-alpha", "off", "-compose", "CopyOpacity", "-composite",
+        # reset the compose mode, otherwise -extent wipes the image
+        "-compose", "Over", "-background", "none", "-gravity", "center",
+        "-extent", f"{CANVAS}x{CANVAS}", f"PNG32:{dest}")
+
+
+def make_round(src, dest, d, tmp):
+    raw = os.path.join(tmp, "raw.png")
+    to_png(src, raw)
+    w, h, _, _, fill = opaque_box(raw, 50)
+    squareish = abs(w - h) <= max(w, h) * 0.06
+
+    if squareish and 0.74 <= fill <= 0.83:  # already a circle (pi/4 ~ 0.785)
+        run("magick", raw, "-trim", "+repage", "-resize", f"{d}x{d}!", "-background", "none",
+            "-gravity", "center", "-extent", f"{CANVAS}x{CANVAS}", f"PNG32:{dest}")
+        return "already round"
+
+    if squareish and fill > 0.83:  # square or rounded square: crop its opaque core to a circle
+        cw, ch, cx, cy, _ = opaque_box(raw, 95)
+        margin = round(min(cw, ch) * 0.04)
+        side = min(cw, ch) - 2 * margin
+        core = os.path.join(tmp, "core.png")
+        run("magick", raw, "-crop", f"{side}x{side}+{cx + margin}+{cy + margin}", "+repage",
+            "-resize", f"{d}x{d}!", core)
+        circle_mask(core, dest, d)
+        return "cropped to a circle"
+
+    # bare logo: centre it on a disc of its own darkened average colour
+    colour = run("magick", raw, "-background", "black", "-alpha", "remove", "-trim",
+                 "-scale", "1x1!", "-modulate", "60,90", "-format", "%[hex:p{0,0}]",
+                 "info:").decode()[:6]
+    logo = os.path.join(tmp, "logo.png")
+    inner = round(d * 0.66)
+    run("magick", raw, "-trim", "+repage", "-resize", f"{inner}x{inner}", logo)
+    disc = os.path.join(tmp, "disc.png")
+    r = d / 2 - 0.5
+    run("magick", "-size", f"{d}x{d}", "xc:none", "-fill", f"#{colour}",
+        "-draw", f"circle {r},{r} {r},0.5", disc)
+    run("magick", disc, logo, "-gravity", "center", "-composite", "-background", "none",
+        "-extent", f"{CANVAS}x{CANVAS}", f"PNG32:{dest}")
+    return f"logo on #{colour} disc"
+
+
+def write_svg(png, dest):
+    """Wrap the PNG in an SVG so it can live in the theme's scalable directories."""
+    data = base64.b64encode(open(png, "rb").read()).decode()
+    with open(dest, "w") as f:
+        f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="{CANVAS}" height="{CANVAS}" '
+                f'viewBox="0 0 {CANVAS} {CANVAS}">{MARKER}<image width="{CANVAS}" '
+                f'height="{CANVAS}" href="data:image/png;base64,{data}"/></svg>\n')
+
+
+def option(args, name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def main():
+    args = sys.argv[1:]
+    if "-h" in args or "--help" in args:
+        print(__doc__.strip())
+        return
+    preview = option(args, "--preview")
+    redo = "--redo" in args
+    theme = option(args, "--theme") or current_theme()
+    diameter = int(option(args, "--diameter", 433))
+
+    covered = theme_icons(theme_chain(theme))
+    out = os.path.join(HOME, ".local/share/icons", theme)
+    done, skipped = [], []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, icon, desktop in visible_apps():
+            if icon.startswith("/"):
+                skipped.append(f"{name}: icon is an absolute path ({desktop})")
+                continue
+            existing = covered.get(icon)
+            if existing and not (redo and MARKER in open(existing, errors="ignore").read(4096)):
+                continue
+            src = find_source(icon)
+            if not src:
+                skipped.append(f"{name}: icon '{icon}' not found")
+                continue
+            png = os.path.join(tmp, f"{icon}.png")
+            try:
+                how = make_round(src, png, diameter, tmp)
+            except subprocess.CalledProcessError as e:
+                skipped.append(f"{name}: failed ({e.stderr.decode()[:120].strip()})")
+                continue
+            if preview:
+                os.makedirs(preview, exist_ok=True)
+                run("cp", png, os.path.join(preview, f"{icon}.png"))
+            else:
+                for scale in ("scalable", "scalable@2x", "scalable@3x"):
+                    directory = os.path.join(out, scale, "apps")
+                    os.makedirs(directory, exist_ok=True)
+                    write_svg(png, os.path.join(directory, f"{icon}.svg"))
+            done.append(f"{name} ({icon}): {how}")
+
+    print(f"Theme: {theme}, {len(done)} icon(s) rounded" + (" (preview)" if preview else ""))
+    for line in done:
+        print("  +", line)
+    for line in skipped:
+        print("  -", line)
+    if done and not preview:
+        # KDE keeps an icon cache; drop it so new icons show up
+        cache = os.path.join(HOME, ".cache/icon-cache.kcache")
+        if os.path.exists(cache):
+            os.remove(cache)
+
+
+if __name__ == "__main__":
+    main()
