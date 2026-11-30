@@ -5,4 +5,4 @@ Description=Give a round icon to apps the icon theme doesn't cover
 Type=oneshot
 # Let the package manager finish writing icons before reading them
 ExecStartPre=/usr/bin/sleep 5
-ExecStart=%h/.local/bin/icon-rounder
+ExecStart=%h/.local/bin/plasma-round-icons

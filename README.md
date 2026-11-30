@@ -1,21 +1,89 @@
-# icon-rounder
+# plasma-round-icons
 
-Round icons for **every** app, not just the ones your icon theme knows about.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+Round icons for every app on KDE Plasma, not only the ones your circular icon theme covers.
 
 Circular icon themes such as [Tela Circle](https://github.com/vinceliuice/Tela-circle-icon-theme)
-look great until you install an app they don't cover. That app keeps its own square,
-rectangular or bare-logo icon and your dock stops looking consistent. On a typical desktop
-that's about 1 app in 3, and every new niche app adds another one.
+look great until you install an app they don't know. That app keeps its own square,
+rectangular or bare-logo icon, and your dock stops looking consistent. On a typical desktop
+that is about one app in three, and every new niche app adds another one.
 
-`icon-rounder` finds those apps and generates a matching round icon for each of them,
-automatically, every time you install something.
+`plasma-round-icons` finds those apps and generates a matching round icon for each of them.
+A systemd user unit runs it again every time an app is installed or updated, so the dock stays
+consistent without any manual work.
 
-![Before and after: icons of apps not covered by the theme, made round](docs/before-after.png)
+![Icons of apps not covered by the theme, before and after](docs/before-after.png)
+
+## Table of Contents
+
+- [Install](#install)
+- [Usage](#usage)
+- [How it works](#how-it-works)
+- [Limitations](#limitations)
+- [Related projects](#related-projects)
+- [Maintainers](#maintainers)
+- [Contributing](#contributing)
+- [License](#license)
+
+## Install
+
+### Dependencies
+
+- KDE Plasma 6 with a circular icon theme (tested with Tela Circle on CachyOS)
+- `python3`, ImageMagick 7 (`magick`), `rsvg-convert` (librsvg)
+- systemd, for the automatic mode
+
+On Arch-based systems:
+
+```sh
+sudo pacman -S --needed python imagemagick librsvg
+```
+
+### Installing
+
+```sh
+git clone https://github.com/jblavisse/plasma-round-icons.git
+cd plasma-round-icons
+./install.sh
+```
+
+This installs the command to `~/.local/bin`, enables the systemd user unit and rounds the
+missing icons once. No root access is needed. Log out and back in to see the new icons
+everywhere.
+
+To remove it, along with every icon it generated:
+
+```sh
+./uninstall.sh
+```
+
+## Usage
+
+The systemd unit handles new apps on its own. You can also run the command by hand.
+
+### CLI
+
+```
+plasma-round-icons                  generate the missing round icons
+plasma-round-icons --preview DIR    write PNG previews to DIR, install nothing
+plasma-round-icons --redo           also regenerate the icons it made before
+plasma-round-icons --theme NAME     target a given icon theme (default: current theme)
+plasma-round-icons --diameter N     circle diameter on a 512 px canvas (default: 433, Tela Circle)
+```
+
+Run `plasma-round-icons --preview /tmp/preview` first to see what it will produce for your apps.
+
+Logs of the automatic runs:
+
+```sh
+journalctl --user -u plasma-round-icons.service
+```
 
 ## How it works
 
-For every visible app (`.desktop` file) whose icon is missing from your current icon theme,
-it takes the app's own icon and:
+For every visible app (`.desktop` file in the system, user and Flatpak directories) whose icon
+is missing from the current icon theme, it takes the app's own icon and:
 
 | Original icon | Result |
 |---|---|
@@ -23,81 +91,39 @@ it takes the app's own icon and:
 | square or rounded square | its opaque core is cropped to a circle |
 | bare logo (transparent background) | centred on a disc of its own darkened colour |
 
-The result is written to `~/.local/share/icons/<your theme>/scalable*/apps/`, which takes
-precedence over the system theme:
+The result is written to `~/.local/share/icons/<theme>/scalable*/apps/`, which takes precedence
+over the system theme. Icons shipped by the theme, or ones you added by hand, are never
+overwritten. Every generated file is marked, which is how `--redo` and `uninstall.sh` find them.
 
-- nothing outside your home directory is touched, and no root access is needed;
-- icons shipped by the theme, or ones you added by hand, are never overwritten;
-- every generated file is marked, so they can all be removed in one go.
-
-A systemd user `.path` unit watches the application directories (system, user and Flatpak)
-and re-runs the script whenever an app is installed or updated.
-
-## Requirements
-
-- Linux with a freedesktop icon theme (tested on KDE Plasma 6, CachyOS)
-- `python3`, ImageMagick 7 (`magick`), `rsvg-convert` (librsvg)
-- systemd (for the automatic mode)
-
-On Arch-based systems: `sudo pacman -S --needed python imagemagick librsvg`
-
-## Install
-
-```sh
-git clone https://github.com/jblavisse/icon-rounder.git
-cd icon-rounder
-./install.sh
-```
-
-This installs the script to `~/.local/bin`, enables the watcher and rounds the missing icons
-once. Log out and back in (or restart your panel) to see them everywhere.
-
-## Usage
-
-```sh
-icon-rounder                   # generate the missing round icons
-icon-rounder --preview DIR     # write PNG previews to DIR, install nothing
-icon-rounder --redo            # also regenerate icons previously made by icon-rounder
-icon-rounder --theme NAME      # target another icon theme (default: current one)
-icon-rounder --diameter N      # circle diameter on a 512 px canvas (default: 433, Tela Circle)
-```
-
-Logs of the automatic runs: `journalctl --user -u icon-rounder.service`
-
-Try `--preview` first to see what it will produce for your apps.
+A systemd `.path` unit watches the application directories and starts the `.service` unit
+whenever a `.desktop` file is added or changed.
 
 ## Limitations
 
 - Apps whose `.desktop` file points to an image file (`Icon=/path/to/icon.png`) instead of an
-  icon name are skipped and listed. [hardcode-fixer](https://github.com/Foggalong/hardcode-fixer)
-  can turn those into regular icon names.
-- Panels may keep showing the old icon for an app installed during the session until you log
-  in again or restart the panel.
-- The default diameter matches Tela Circle. For another circular theme, set `--diameter` to its
-  circle size on a 512 px canvas (and edit `ExecStart` in the service file accordingly).
+  icon name are skipped and listed in the output.
+- The panel may keep the old icon of an app installed during the session until you log in again.
+- The default diameter matches Tela Circle. For another circular theme, pass its circle size on a
+  512 px canvas with `--diameter`, and add it to `ExecStart` in the service file.
+- It only relies on freedesktop standards, so it may work on other desktops, but it is only
+  tested on KDE Plasma.
 
-## Uninstall
+## Related projects
 
-```sh
-./uninstall.sh
-```
+- [hardcode-fixer](https://github.com/Foggalong/hardcode-fixer): turns hardcoded icon paths into
+  icon names, which lets this tool handle those apps too.
+- [Icon Normalizer](https://github.com/TengJoe/icon-normalizer-plugin): a similar idea as a
+  GNOME Shell extension.
 
-This disables the watcher, removes the script and deletes every icon it generated.
+## Maintainers
 
-## Related
+[@jblavisse](https://github.com/jblavisse)
 
-- [Icon Normalizer](https://github.com/TengJoe/icon-normalizer-plugin): similar idea as a
-  GNOME Shell extension (normalises icon size and adds backplates).
+## Contributing
+
+Issues and pull requests are welcome. If an icon comes out wrong, please open an issue with the
+app name and the output of `plasma-round-icons --preview`.
 
 ## License
 
-MIT
-
----
-
-### En français
-
-`icon-rounder` donne une icône ronde, à la taille des ronds de ton thème (Tela Circle par
-défaut), à toutes les applis que le thème ne couvre pas, et recommence automatiquement à chaque
-installation d'appli. Installation : `./install.sh`. Aperçu sans rien installer :
-`icon-rounder --preview /tmp/apercu`. Désinstallation : `./uninstall.sh`.
+[MIT](LICENSE) © jblavisse

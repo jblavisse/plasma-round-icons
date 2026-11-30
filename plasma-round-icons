@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""icon-rounder: give a round icon to every app your circular icon theme doesn't cover.
+"""plasma-round-icons: round icons for every app on KDE Plasma, not only the ones
+your circular icon theme covers.
 
 Circular icon themes (Tela Circle, etc.) cover most apps, but anything they don't
-know keeps its own shape: square, rounded square, bare logo. icon-rounder finds
+know keeps its own shape: square, rounded square, bare logo. plasma-round-icons finds
 those apps and generates a matching round icon for each of them:
 
   - icon that is already round  -> resized to the theme's circle diameter
@@ -14,14 +15,14 @@ precedence over the system theme. Nothing outside your home directory is touched
 and icons shipped by the theme or added by hand are never overwritten.
 
 Usage:
-  icon-rounder                    generate the missing round icons
-  icon-rounder --preview DIR      write PNG previews to DIR, install nothing
-  icon-rounder --redo             also regenerate icons previously made by icon-rounder
-  icon-rounder --theme NAME       target a given icon theme (default: current theme)
-  icon-rounder --diameter N       circle diameter on a 512 px canvas (default: 433, Tela Circle)
+  plasma-round-icons                  generate the missing round icons
+  plasma-round-icons --preview DIR    write PNG previews to DIR, install nothing
+  plasma-round-icons --redo           also regenerate the icons it made before
+  plasma-round-icons --theme NAME     target a given icon theme (default: current theme)
+  plasma-round-icons --diameter N     circle diameter on a 512 px canvas (default: 433, Tela Circle)
 
-Undo: delete the files marked "icon-rounder":
-  grep -rl icon-rounder ~/.local/share/icons | xargs rm
+Undo: delete the files marked "plasma-round-icons":
+  grep -rl plasma-round-icons ~/.local/share/icons | xargs rm
 """
 import base64
 import glob
@@ -31,7 +32,7 @@ import sys
 import tempfile
 
 HOME = os.path.expanduser("~")
-MARKER = "<!-- icon-rounder -->"
+MARKER = "<!-- plasma-round-icons -->"
 CANVAS = 512
 APP_DIRS = [
     "/usr/share/applications",
