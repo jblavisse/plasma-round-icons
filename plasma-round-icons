@@ -90,7 +90,8 @@ def theme_icons(themes):
     icons = {}
     for theme in themes:
         for base in ICON_BASES:
-            pattern = os.path.join(base, theme, "**", "apps", "*.*")
+            # any context: an icon named like a system icon must not be overridden
+            pattern = os.path.join(base, theme, "**", "*.*")
             for path in glob.glob(pattern, recursive=True):
                 icons.setdefault(os.path.basename(path).rsplit(".", 1)[0], path)
     return icons
@@ -101,7 +102,7 @@ def visible_apps():
     for directory in APP_DIRS:
         for path in sorted(glob.glob(directory + "/*.desktop")):
             name = icon = None
-            hidden = in_entry = False
+            hidden = no_display = has_window = in_entry = False
             for line in open(path, errors="ignore"):
                 line = line.strip()
                 if line.startswith("["):
@@ -113,8 +114,15 @@ def visible_apps():
                     icon = line[5:]
                 elif line.startswith("Name="):
                     name = line[5:]
-                elif line in ("NoDisplay=true", "Hidden=true"):
+                elif line == "NoDisplay=true":
+                    no_display = True
+                elif line == "Hidden=true":
                     hidden = True
+                elif line.startswith("StartupWMClass="):
+                    has_window = True
+            # A menu-hidden entry still counts if it stands for an app window
+            # (StartupWMClass): the dock uses it, e.g. AppImage integrations.
+            hidden = hidden or (no_display and not has_window)
             # a file in ~/.local overrides the system file with the same name
             apps[os.path.basename(path)] = None if (hidden or not icon) else (name, icon, path)
     return [app for app in apps.values() if app]
